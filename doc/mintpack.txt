@@ -11,51 +11,58 @@ CONTENTS                                                    *mintpack-contents*
   6. Configuration ..................... |mintpack-config|
   7. API ............................... |mintpack-api|
   8. Plugin Spec ....................... |mintpack-spec|
-  9. Commands .......................... |mintpack-commands|
- 10. Examples .......................... |mintpack-examples|
- 11. How It Works ...................... |mintpack-how-it-works|
+  9. Dependencies ...................... |mintpack-dependencies|
+ 10. User Interface .................... |mintpack-ui|
+ 11. Highlights ........................ |mintpack-highlights|
+ 12. Commands .......................... |mintpack-commands|
+ 13. Examples .......................... |mintpack-examples|
+ 14. How It Works ...................... |mintpack-how-it-works|
 
 ==============================================================================
 1. INTRODUCTION                                         *mintpack-introduction*
 
 mintpack is a lightweight Neovim plugin manager built on top of the built-in
 |vim.pack| API. It keeps the simplicity of vim.pack while adding a declarative
-spec format, lazy-like `config` / `init` / `build` hooks, dependency handling,
-and convenient user commands.
+spec format, automatic `pkg.json` dependency installation, `config` / `init` /
+`build` hooks, a vim-plug style `[Plugins]` window, and convenient user
+commands — using only Neovim built-in features.
 
 ==============================================================================
 2. FEATURES                                                 *mintpack-features*
 
 - Tiny and transparent — thin wrapper around |vim.pack|, no external deps.
+- Neovim 0.13 `pkg.json` support — automatically installs dependencies
+  declared in a plugin's |vim.pack-manifest| (recursively, with semver
+  ranges) and checks `engines.nvim`.
+- vim-plug style UI — split-window `[Plugins]` dashboard with live progress
+  bar, install/update/clean/status actions, commit diff (|mintpack-ui| `D`),
+  and commit preview (`o`).
+- Flexible spec lists — pass single specs, lists of tables, or mixed lists
+  of strings and tables to |mintpack.add()| and |mintpack.import()|.
 - Declarative specs — register plugins with a clean table-based API.
-- Auto-install on startup — plugins are installed and loaded after |VimEnter|.
+- Auto-install on startup — plugins are installed and loaded on |VimEnter|.
 - Config hooks with priority — run setup code after plugins are loaded.
-- Build hooks — run shell commands, Ex commands, or Lua functions on
-  install/update only.
-- Dependency support — register dependencies alongside a plugin.
+- Build hooks — run shell commands via |vim.system()|, Ex commands, or Lua
+  functions on install/update only.
 - Import from module paths — split your plugin list across files under `lua/`.
-- User commands — |:PackBuild|, |:PackClean|, |:PackUpdate|, |:PackStatus|.
+- No lazy-loading — plugins load eagerly for simple, predictable startup.
 
 ==============================================================================
 3. REQUIREMENTS                                         *mintpack-requirements*
 
-- Neovim 0.11+ or 0.12+ with the built-in |vim.pack| API.
+- Neovim 0.13+ (uses |vim.pack|, |PackChanged|, |vim.system()|, and
+  |vim.pack-manifest|).
+- `git` executable.
 
 ==============================================================================
 4. INSTALLATION                                         *mintpack-installation*
 
-Add mintpack as a regular plugin. For example, with |vim.pack.add()| directly
-in your `init.lua`:
->
+Add mintpack with |vim.pack.add()| directly in your `init.lua`: >
   vim.pack.add({
-    src = "https://github.com/m1nts02/mintpack.nvim",
-  })
+    { src = "https://github.com/m1nts02/mintpack.nvim", name = "mintpack" },
+  }, { confirm = false })
+
   require("mintpack").setup()
-<
-Or clone this repository into your `packpath` manually:
->
-  git clone https://github.com/m1nts02/mintpack.nvim \
-    ~/.config/nvim/pack/mintpack/start/mintpack.nvim
 <
 ==============================================================================
 5. QUICK START                                               *mintpack-quickstart*
@@ -65,19 +72,18 @@ Or clone this repository into your `packpath` manually:
 
   mintpack.setup()
 
-  -- Short plugin names are expanded using the configured base URL.
-  add("nvim-lua/plenary.nvim")
-
-  -- Full table spec.
+  -- List dependencies before the plugin that uses them.
   add({
-    "nvim-telescope/telescope.nvim",
-    dependencies = { "nvim-lua/plenary.nvim" },
-    config = function()
-      require("telescope").setup()
-    end,
+    "nvim-lua/plenary.nvim",
+    {
+      "nvim-telescope/telescope.nvim",
+      config = function()
+        require("telescope").setup()
+      end,
+    },
   })
 <
-Plugins are installed and configured automatically after startup.
+Plugins are installed, loaded, and configured automatically after startup.
 
 ==============================================================================
 6. CONFIGURATION                                               *mintpack-config*
@@ -85,14 +91,31 @@ Plugins are installed and configured automatically after startup.
 |mintpack.setup()| accepts an optional configuration table.
 >
   require("mintpack").setup({
-    -- Base URL for short plugin names. Must end with "/".
     url = "https://github.com/",
+    commands = true,
+    manifest = true,
+    ui = {
+      window = "vertical topleft new",
+      preview = "above 10new",
+      fetch_on_status = true,
+    },
   })
 <
                                                                   *mintpack.Config*
 Fields:
   - `url` (`string`): Prefix used for short plugin names.
     Default: `"https://github.com/"`.
+  - `commands` (`boolean`): Register mintpack user commands on setup.
+    Default: `true`.
+  - `manifest` (`boolean`): Automatically install dependencies declared in
+    `pkg.json` manifests. Default: `true`.
+  - `ui` (`table`): vim-plug style window options:
+    - `window` (`string`): Ex command to open the `[Plugins]` window (like
+      vim-plug's `g:plug_window`). Default: `"vertical topleft new"`.
+    - `preview` (`string`): Ex command to open the commit diff preview
+      window (like `g:plug_pwindow`). Default: `"above 10new"`.
+    - `fetch_on_status` (`boolean`): Fetch remotes on |:PackStatus| and
+      |mintpack.open()|. Default: `true`.
 
 ==============================================================================
 7. API                                                           *mintpack-api*
@@ -101,25 +124,36 @@ Fields:
 mintpack.setup({opts})
   Initialize mintpack. Applies configuration, registers user commands, and
   sets up the |VimEnter| autocmd that installs, loads, and configures queued
-  plugins.
+  plugins (or runs immediately if called after startup).
 
                                                                *mintpack.add()*
 mintpack.add({spec})
-  Register one or more plugin specs. Accepted forms:
+  Register one or more plugin specs. Plugins are registered in list order
+  (put dependencies before the plugins that need them). Accepted forms:
 >
-  add("user/repo")                              -- short string
-  add({ "user/repo", config = function() end }) -- single table spec
-  add({ { "user/a" }, { "user/b" } })           -- list of specs
+  add("user/repo")                                       -- string
+  add({ "user/repo", config = function() end })          -- single spec table
+  add({ { "user/a" }, { "user/b" } })                    -- list of spec tables
+  add({ "user/a", "user/b", { "user/c" } })              -- mixed list
 <
+  Duplicate plugin names are merged, so shared dependencies are safe to list
+  multiple times.
+
                                                             *mintpack.import()*
 mintpack.import({paths})
-  Load plugin specs from Lua modules under `lua/<path>/`.
+  Load plugin specs from Lua modules under `lua/<path>/` in your config
+  directory:
 >
   mintpack.import("plugins")        -- loads lua/plugins/*.lua
   mintpack.import({ "plugins", "colors" })
 <
   Each file (or directory with an `init.lua`) is `require()`d and the returned
-  value is passed to |mintpack.add()|.
+  value is passed to |mintpack.add()| (single spec, list of tables, or mixed
+  list).
+
+                                                               *mintpack.open()*
+mintpack.open()
+  Open the `[Plugins]` split window in status view (same as |:PackUi|).
 
 ==============================================================================
 8. PLUGIN SPEC                                                 *mintpack-spec*
@@ -127,57 +161,153 @@ mintpack.import({paths})
 Fields:
   - `[1]` / `src` (`string`): Plugin source. Short names are expanded with
     `config.url`.
-  - `name` (`string?`): Override the derived plugin directory name.
-  - `version` (`string?`): Branch, tag, commit, or version range.
-  - `enabled` (`boolean?`): Set to `false` to skip this plugin.
+  - `name` (`string?`): Override the derived plugin directory name (defaults
+    to the repository name without a trailing `.git`).
+  - `version` (`string|vim.VersionRange?`): Branch, tag, commit, or semver
+    range passed to |vim.pack.Spec|. Use |vim.version.range()| for semver
+    constraints (e.g. `vim.version.range("1.0")`).
+  - `enabled` (`boolean|function?`): Set to `false` to skip this plugin.
   - `priority` (`number?`): Config execution priority. Higher runs first.
     Default: `50`.
   - `init` (`function?`): Called immediately when the spec is registered.
-  - `config` (`function?`): Called after the plugin is installed and loaded.
-  - `build` (`function|string?`): Build hook. Runs only when a plugin is newly
-    installed or updated.
-  - `dependencies` (`table?`): List of plugin specs to register before this
-    plugin.
+  - `config` (`function?`): Called once after the plugin is installed and
+    loaded, ordered by priority.
+  - `build` (`function|string?`): Build hook. Runs only when a plugin is
+    newly installed or updated (or on demand).
   - `data` (`any?`): Arbitrary data forwarded to |vim.pack.add()|.
 
 Build formats:
 >
-  -- Lua function (sync, receives { name, path }).
+  -- Lua function (receives { name, path, spec }).
   build = function(ctx)
     print("Building " .. ctx.name .. " at " .. ctx.path)
   end
 
   -- Ex command (the leading ":" is stripped).
-  build = ":TSUpdateSync"
+  build = ":TSUpdate"
 
-  -- Shell command run asynchronously via jobstart.
+  -- Shell command run asynchronously via vim.system().
   build = "!make"
 
-  -- Shell command run synchronously in the plugin directory.
+  -- Shell command run synchronously in the plugin directory via vim.system().
   build = "make"
 <
 ==============================================================================
-9. COMMANDS                                                   *mintpack-commands*
+9. DEPENDENCIES                                         *mintpack-dependencies*
 
-                                                                  *:PackBuild*
-:PackBuild [names...]
-  Run build hooks for the named plugins, or all plugins with build hooks if no
-  names are given.
+Plugins with a top-level `pkg.json` (|vim.pack-manifest|) may declare a
+`dependencies` list. While |vim.pack| sources manifest `scripts` (`install`,
+`update`, `preupdate`, `preuninstall`) natively, it does not install manifest
+dependencies itself.
 
-                                                                   *:PackClean*
-:PackClean
-  Delete plugins managed by |vim.pack| that are not active this session.
+mintpack resolves them automatically:
+- On startup, `pkg.json` of already-installed plugins is read before calling
+  |vim.pack.add()| so the full dependency closure is installed together.
+- When a newly installed or updated plugin declares new `pkg.json`
+  dependencies, mintpack installs and loads them in a follow-up pass.
+- Manifest dependency versions follow packs spec: `">=1.0.0"` is treated as
+  a |vim.VersionRange|, while quoted `"'main'"` is an exact Git ref.
+- If `engines.nvim` does not match the current Neovim version, a warning is
+  shown.
 
-                                                                  *:PackUpdate*
-:PackUpdate [names...]
-  Update all plugins, or only the named plugins.
-
-                                                                  *:PackStatus*
-:PackStatus [names...]
-  Show update status without downloading changes (offline).
+For plugins without `pkg.json`, list their dependencies earlier in
+|mintpack.add()| (or in an earlier |mintpack.import()|ed module).
+|vim.pack.add()| loads `plugin/` scripts in the order specs are supplied.
 
 ==============================================================================
-10. EXAMPLES                                                 *mintpack-examples*
+10. USER INTERFACE                                               *mintpack-ui*
+
+Inspired by vim-plug, |:PackUi|, |:PackStatus|, |:PackInstall|,
+|:PackUpdate|, |:PackClean|, and |:PackDiff| open (or reuse) a `[Plugins]`
+split window. Startup auto-install stays silent and never steals focus.
+
+Layout:
+>
+  Finished. 0 error(s).
+  [====x]
+
+  - plenary.nvim: OK (a1b2c3d4)
+  + telescope.nvim: Installed (e5f6g7h8)
+  * mini.nvim: a1b2c3d4 -> i9j0k1l2
+  ~ old.nvim: Unused
+  x broken.nvim:
+    fatal: repository not found
+<
+- Line 1 shows the task state (`Checking plugins ...`,
+  `Installing plugins (2/5)`, `Finished. N error(s).`).
+- Line 2 is a per-plugin progress bar (`=` done/pending, `x` failed).
+- Bullets: `-` up to date, `+` newly installed / missing, `*` updated /
+  update available, `~` unused / deleted, `x` error.
+
+Buffer-local mappings:
+  `I`           Install missing plugins and `pkg.json` dependencies.
+  `U`           Update plugin(s) under cursor (or visual selection).
+  `X`           Clean unused plugins (asks for confirmation).
+  `S`           Fetch remotes and refresh status.
+  `D`           Show pending update commits and last-update commits.
+  `o`, `<CR>`   In diff view, preview commit diff in a split (`git` ft).
+  `R`           Retry failed install/update tasks, or refresh status.
+  `b`, `B`      Run build hook for plugin under cursor / all plugins.
+  `]]`, `[[`    Jump to next / previous plugin.
+  `q`           Close `[Plugins]` (and commit preview window).
+
+==============================================================================
+11. HIGHLIGHTS                                               *mintpack-highlights*
+
+All groups use `default = true` links to built-in highlights and can be
+customized with |nvim_set_hl()|:
+  `MintpackHeader`    (`Title`)           Status header line.
+  `MintpackProgress`  (`Repeat`)          Progress bar.
+  `MintpackSection`   (`Type`)            Diff section headers.
+  `MintpackBullet`    (`Special`)         `-` bullet.
+  `MintpackName`      (`Label`)           Plugin names.
+  `MintpackOk`        (`DiagnosticOk`)    Installed / up-to-date status.
+  `MintpackInstall`   (`Function`)        `+` bullet.
+  `MintpackUpdate`    (`DiagnosticInfo`)  `*` bullet and update status.
+  `MintpackDeleted`   (`Comment`)         `~` bullet and unused/deleted status.
+  `MintpackError`     (`DiagnosticError`) `x` bullet and error details.
+  `MintpackSha`       (`Identifier`)      Commit SHAs.
+  `MintpackHint`      (`Comment`)         Keybinding footer.
+
+==============================================================================
+12. COMMANDS                                                   *mintpack-commands*
+
+                                                                      *:PackUi*
+:PackUi
+  Open the `[Plugins]` window in status view.
+
+                                                                 *:PackInstall*
+:PackInstall
+  Install missing plugins and dependencies in the `[Plugins]` window, then
+  run pending builds and configs.
+
+                                                                   *:PackBuild*
+:PackBuild [names...]
+  Run build hooks for the named plugins, or all plugins with build hooks if
+  no names are given.
+
+                                                                   *:PackClean*
+:PackClean[!]
+  Delete unused plugins in the `[Plugins]` window. Asks for confirmation
+  unless `!` is given.
+
+                                                                  *:PackUpdate*
+:PackUpdate[!] [names...]
+  Install missing plugins and update all or selected plugins. Without `!`,
+  uses Neovim 0.13's built-in |vim.pack.update()| confirmation buffer
+  (`:write` to apply). With `!`, updates immediately in `[Plugins]`.
+
+                                                                  *:PackStatus*
+:PackStatus[!]
+  Open the `[Plugins]` window and check plugin status. With `!`, forces a
+  remote fetch regardless of `ui.fetch_on_status`.
+
+                                                                    *:PackDiff*
+:PackDiff
+  Show pending update commits and recent changes (`PlugDiff` style).
+
+==============================================================================
+13. EXAMPLES                                                 *mintpack-examples*
 
 Basic plugin list:
 >
@@ -186,22 +316,21 @@ Basic plugin list:
 
   mintpack.setup()
 
-  add("nvim-lua/plenary.nvim")
-
   add({
-    "saghen/blink.cmp",
-    version = "v1.10.2",
-    dependencies = {
-      "rafamadriz/friendly-snippets",
-      { "L3MON4D3/LuaSnip", build = "make install_jsregexp" },
+    "nvim-lua/plenary.nvim",
+    "rafamadriz/friendly-snippets",
+    { "L3MON4D3/LuaSnip", build = "make install_jsregexp" },
+    {
+      "saghen/blink.cmp",
+      version = "v1.10.2",
+      config = function()
+        require("blink-cmp").setup({
+          keymap = { preset = "default" },
+          sources = { default = { "lsp", "path", "buffer" } },
+          completion = { documentation = { auto_show = true } },
+        })
+      end,
     },
-    config = function()
-      require("blink-cmp").setup({
-        keymap = { preset = "default" },
-        sources = { default = { "lsp", "path", "buffer" } },
-        completion = { documentation = { auto_show = true } },
-      })
-    end,
   })
 <
 Split across files:
@@ -223,44 +352,28 @@ Split across files:
 
   -- lua/plugins/avante.lua
   return {
-    "yetone/avante.nvim",
-    build = "make",
-    dependencies = {
-      "nvim-lua/plenary.nvim",
-      "MunifTanjim/nui.nvim",
-      "nvim-mini/mini.nvim",
-      {
-        "HakonHarnes/img-clip.nvim",
-        config = function()
-          require("img-clip").setup({
-            default = {
-              embed_image_as_base64 = false,
-              prompt_for_file_name = false,
-              use_absolute_path = true,
-            },
-          })
-        end,
-      },
-      {
-        "MeanderingProgrammer/render-markdown.nvim",
-        config = function()
-          require("render-markdown").setup({ file_types = { "Avante" } })
-        end,
-      },
+    "nvim-lua/plenary.nvim",
+    "MunifTanjim/nui.nvim",
+    "nvim-mini/mini.nvim",
+    {
+      "yetone/avante.nvim",
+      build = "make",
+      config = function()
+        require("avante").setup({ provider = "openai" })
+      end,
     },
-    config = function()
-      require("avante").setup({ provider = "openai" })
-    end,
   }
 
   -- lua/plugins/treesitter.lua
   return {
-    "neovim-treesitter/nvim-treesitter",
-    build = ":TSUpdate",
-    dependencies = { "neovim-treesitter/treesitter-parser-registry" },
-    config = function()
-      require("nvim-treesitter").setup({})
-    end,
+    "neovim-treesitter/treesitter-parser-registry",
+    {
+      "neovim-treesitter/nvim-treesitter",
+      build = ":TSUpdate",
+      config = function()
+        require("nvim-treesitter").setup({})
+      end,
+    },
   }
 <
 Disabled plugin:
@@ -279,19 +392,20 @@ Custom base URL:
   add("~user/neovim-plugin") -- resolves to https://git.sr.ht/~user/neovim-plugin
 <
 ==============================================================================
-11. HOW IT WORKS                                         *mintpack-how-it-works*
+14. HOW IT WORKS                                         *mintpack-how-it-works*
 
-1. |mintpack.add()| collects plugin specs into an internal list.
+1. |mintpack.add()| flattens spec lists and registers plugins in list order,
+   deduplicating by plugin name.
 2. `init` callbacks run immediately as specs are registered.
-3. After |VimEnter|, |vim.pack.add()| installs/loads all queued plugins.
-   - If a download fails, the error is captured and shown via |vim.notify()|
-     without aborting startup.
-4. `build` hooks run only for plugins that were newly installed or updated in
-   this session.
-5. `config` callbacks run in priority order (highest first), but only for
-   plugins that were successfully loaded.
-
-mintpack listens to the |PackChanged| event to queue/run `build` hooks
-automatically when a plugin is installed or updated via |vim.pack|.
+3. On |VimEnter|, `pkg.json` of installed plugins is read and missing
+   dependencies are registered.
+4. |vim.pack.add()| installs missing plugins in parallel and loads them in
+   spec order. |PackChanged| queues build hooks for new installs and reads
+   `pkg.json` of newly installed plugins; if new dependencies were discovered,
+   another install pass runs.
+5. Build hooks run once plugins are loaded. On update via |vim.pack.update()|,
+   |PackChanged| loads the plugin (if needed) and runs its build hook.
+6. `config` callbacks run once in priority order (highest first) for plugins
+   that were successfully loaded.
 
  vim:tw=78:ts=2:sts=2:sw=2:ft=help:norl:

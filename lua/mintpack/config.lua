@@ -1,11 +1,18 @@
 local M = {}
 
----@class mintpack.Config
----@field url string Base URL prepended to short plugin names (e.g. `"user/repo"`). Must end with `/`.
----@field commands boolean Whether to register mintpack user commands (`:PackBuild`, `:PackClean`, etc.).
+---@class mintpack.UIConfig
+---@field window string Ex command used to open the plugin window (like vim-plug's `g:plug_window`).
+---@field preview string Ex command used to open the commit diff preview window (like vim-plug's `g:plug_pwindow`).
+---@field fetch_on_status boolean Whether `:PackStatus` fetches remote updates by default.
 M.defaults = {
   url = "https://github.com/",
   commands = true,
+  manifest = true,
+  ui = {
+    window = "vertical topleft new",
+    preview = "above 12new",
+    fetch_on_status = true,
+  },
 }
 
 local options = vim.deepcopy(M.defaults)
@@ -23,4 +30,3 @@ function M.get()
 end
 
 return M
-

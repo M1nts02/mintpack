@@ -2,131 +2,150 @@ local M = {}
 
 local config = require "mintpack.config"
 local state = require "mintpack.state"
+local utils = require "mintpack.utils"
 
 --- Resolve the full `src` URL for a plugin spec.
---- Short plugin names (`"user/repo"`) are prefixed with the configured base URL.
----@param opt table Plugin spec table.
----@return string src The resolved source URL.
-local function resolve_src(opt)
-  if type(opt.src) == "string" then
-    return opt.src
+---@param src string Short plugin name or full URL/path.
+---@return string src
+local function resolve_src(src)
+  if src:find("://", 1, true) or src:match "^git@" or src:sub(1, 1) == "/" or src:sub(1, 1) == "." then
+    return src
   end
-
   local base_url = config.get().url
-  if type(base_url) == "string" and base_url:sub(-1) ~= "/" then
+  if base_url:sub(-1) ~= "/" then
     base_url = base_url .. "/"
   end
-
-  return base_url .. opt[1]
+  return base_url .. src
 end
 
---- Resolve the plugin name from a spec.
---- Explicit `opt.name` takes precedence, otherwise the last path segment of
---- the source is used.
----@param opt table Plugin spec table.
+--- Derive the plugin directory name the same way Neovim 0.13 `vim.pack` does.
 ---@param src string Resolved source URL.
----@return string name The plugin name.
-local function resolve_name(opt, src)
-  if type(opt.name) == "string" then
-    return opt.name
-  end
-  return string.gsub(src, ".*/", "")
+---@return string name
+local function resolve_name(src)
+  local stripped = src:gsub("/+$", ""):gsub("%.git$", "")
+  return stripped:match "[^/]+$"
 end
 
---- Add one or more plugin specs to mintpack.
+--- Register one or more plugin specs.
 ---
---- Accepts:
----   - A short string: `add("user/repo")`
----   - A single spec table: `add({ "user/repo", config = function() ... end })`
----   - A list of spec tables: `add({ { "user/repo" }, { "user/other" } })`
----
---- Supported spec fields:
----   - `[1]` / `src`: Plugin source (short name or full URL).
----   - `name`: Override the derived plugin directory name.
----   - `version`: Branch, tag, commit, or version range.
----   - `data`: Arbitrary data passed through to `vim.pack.add()`.
----   - `enabled`: Set to `false` to skip this plugin.
----   - `priority`: Config execution priority (higher runs first, default: 50).
----   - `init`: Function called immediately when the spec is registered.
----   - `config`: Function called after plugins are installed and loaded.
----   - `build`: Function, `":Command"`, `"!shell command"`, or shell string.
----   - `dependencies`: List of plugin specs to register before this one.
----@param plugin string | table | nil A plugin spec or a list of specs.
+--- Accepts a string (`"user/repo"`), a single spec table (`{ "user/repo", ... }`),
+--- or a mixed list of strings and spec tables (`{ "user/a", { "user/b" }, ... }`).
+--- Plugins are installed and loaded in list order; duplicate names are merged.
+---@param plugin string|table|nil A plugin spec or a list of specs.
+---@return mintpack.Spec|nil spec The registered spec (nil if skipped/invalid).
+---@return boolean is_new Whether a new plugin entry was created.
 function M.add(plugin)
-  -- Normalize a single string into a table spec.
   local opt = type(plugin) == "string" and { plugin } or plugin
 
-  -- Handle a list of specs recursively.
-  if type(opt) == "table" and type(opt[1]) == "table" then
-    for _, p in ipairs(opt) do
-      M.add(p)
-    end
-    return
-  end
-
-  -- Validate that we have a usable spec table.
   if type(opt) ~= "table" then
-    return
+    return nil, false
   end
 
-  -- Skip disabled plugins and specs without a valid source.
-  if opt.enabled == false then
-    return
-  end
-  if type(opt[1]) ~= "string" and type(opt.src) ~= "string" then
-    return
+  -- A single spec has at most one positional item (`[1] = src`). Anything else
+  -- is a list of specs (tables, strings, or a mix of both).
+  if type(opt[1]) == "table" or opt[2] ~= nil then
+    for _, item in ipairs(opt) do
+      M.add(item)
+    end
+    return nil, false
   end
 
-  -- Register dependencies first so they appear before this plugin in the
-  -- install/load order. This ensures runtimepath and plugin/ scripts are
-  -- ready before the dependent plugin is loaded.
-  if type(opt.dependencies) == "table" then
-    for _, dep in ipairs(opt.dependencies) do
-      M.add(dep)
+  local enabled = opt.enabled
+  if type(enabled) == "function" then
+    local ok, res = pcall(enabled)
+    enabled = ok and res or false
+  end
+  if enabled == false then
+    return nil, false
+  end
+
+  local raw_src = type(opt.src) == "string" and opt.src or opt[1]
+  if type(raw_src) ~= "string" or raw_src == "" then
+    return nil, false
+  end
+
+  local src = resolve_src(raw_src)
+  local name = type(opt.name) == "string" and opt.name or resolve_name(src)
+  local version = opt.version
+
+  local existing = state.specs[name]
+  if existing then
+    if existing.version == nil and version ~= nil then
+      existing.version = version
+    end
+    if type(opt.priority) == "number" then
+      existing.priority = opt.priority
+    end
+    if existing.build == nil and (type(opt.build) == "function" or type(opt.build) == "string") then
+      existing.build = opt.build
+    end
+    if type(opt.config) == "function" then
+      local prev = existing.config
+      existing.config = prev and function()
+        prev()
+        opt.config()
+      end or opt.config
+    end
+    return existing, false
+  end
+
+  ---@type mintpack.Spec
+  local spec = {
+    name = name,
+    src = src,
+    version = version,
+    priority = type(opt.priority) == "number" and opt.priority or 50,
+    config = type(opt.config) == "function" and opt.config or nil,
+    build = (type(opt.build) == "function" or type(opt.build) == "string") and opt.build or nil,
+    data = opt.data,
+  }
+  state.specs[name] = spec
+  table.insert(state.order, name)
+
+  if type(opt.init) == "function" then
+    local ok, err = pcall(opt.init)
+    if not ok then
+      utils.log(vim.log.levels.ERROR, ("init failed for '%s':\n%s"):format(name, tostring(err)))
     end
   end
 
-  local src = resolve_src(opt)
-  local name = resolve_name(opt, src)
-  local priority = type(opt.priority) == "number" and opt.priority or 50
-
-  -- Record build hook so it can be invoked after install/update.
-  if type(opt.build) == "function" or type(opt.build) == "string" then
-    state.build_info[name] = { build = opt.build }
-  end
-
-  -- Queue the resolved spec for `vim.pack.add()`.
-  table.insert(state.plugins, {
-    src = src,
-    name = opt.name,
-    version = opt.version,
-    data = opt.data,
-  })
-
-  -- Run immediate initialization hook.
-  if type(opt.init) == "function" then
-    opt.init()
-  end
-
-  -- Queue configuration hook for execution after plugin loading.
-  if type(opt.config) == "function" then
-    table.insert(state.configs, { name = name, priority = priority, config = opt.config })
-  end
+  return spec, true
 end
 
---- Import plugin specs from module paths, similar to lazy.nvim's `import`.
----
---- Each Lua file (or directory with an `init.lua`) under the given module path
---- is `require()`d; any non-nil return value is passed to `add()`.
----
---- Example: `import("plugins")` will load every `.lua` file in
---- `lua/plugins/` as `plugins.<filename>`.
----@param paths string | string[] Module path or list of module paths.
+--- Install dependencies declared in an installed plugin's `pkg.json` (Neovim 0.13+).
+---@param name string Plugin name.
+---@return boolean added Whether any new dependency specs were registered.
+function M.resolve_manifest_deps(name)
+  local spec = state.specs[name]
+  if not spec or not config.get().manifest then
+    return false
+  end
+
+  local manifest = spec.manifest
+  if type(manifest) ~= "table" or type(manifest.dependencies) ~= "table" then
+    return false
+  end
+
+  local added = false
+  for _, dep in ipairs(manifest.dependencies) do
+    if type(dep) == "table" and type(dep.src) == "string" then
+      local version = dep.version
+      if type(version) == "string" then
+        version = version:match "^'(.+)'$" or vim.version.range(version)
+      end
+      local _, is_new = M.add { dep.src, version = version }
+      added = added or is_new
+    end
+  end
+  return added
+end
+
+--- Import plugin specs from Lua modules under `lua/<path>/` in the config directory.
+---@param paths string|string[] Module path or list of module paths.
 function M.import(paths)
   if type(paths) == "string" then
     paths = { paths }
   end
-
   if type(paths) ~= "table" then
     return
   end
@@ -134,33 +153,30 @@ function M.import(paths)
   local config_dir = vim.fn.stdpath "config"
 
   for _, path in ipairs(paths) do
-    if type(path) ~= "string" then
-      goto continue
-    end
+    if type(path) == "string" then
+      local pattern = config_dir .. "/lua/" .. path:gsub("%.", "/")
+      local entries = vim.fn.glob(pattern .. "/*", false, true)
 
-    local pattern = config_dir .. "/lua/" .. path:gsub("%.", "/")
-    local entries = vim.fn.glob(pattern .. "/*", false, true)
+      for _, entry in ipairs(entries) do
+        local name = vim.fn.fnamemodify(entry, ":t")
+        local module_name
 
-    for _, entry in ipairs(entries) do
-      local name = vim.fn.fnamemodify(entry, ":t")
-      local module_name
+        if vim.fn.isdirectory(entry) == 1 and vim.fn.filereadable(entry .. "/init.lua") == 1 then
+          module_name = path .. "." .. name
+        elseif entry:match "%.lua$" then
+          module_name = path .. "." .. vim.fn.fnamemodify(entry, ":t:r")
+        end
 
-      if vim.fn.isdirectory(entry) == 1 then
-        module_name = path .. "." .. name
-      elseif entry:match "%.lua$" then
-        name = vim.fn.fnamemodify(entry, ":t:r")
-        module_name = path .. "." .. name
-      end
-
-      if module_name then
-        local ok, spec = pcall(require, module_name)
-        if ok and spec ~= nil then
-          M.add(spec)
+        if module_name then
+          local ok, spec = pcall(require, module_name)
+          if ok and spec ~= nil then
+            M.add(spec)
+          elseif not ok then
+            utils.log(vim.log.levels.ERROR, ("failed to import '%s':\n%s"):format(module_name, tostring(spec)))
+          end
         end
       end
     end
-
-    ::continue::
   end
 end
 
