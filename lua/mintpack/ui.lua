@@ -129,6 +129,20 @@ local function set_keymaps()
     api.nvim_feedkeys(api.nvim_replace_termcodes("<Esc>", true, false, true), "n", false)
     M.update(names, true)
   end, "Update selected plugins")
+  local function uninstall_selected(force)
+    local names = selected_names()
+    api.nvim_feedkeys(api.nvim_replace_termcodes("<Esc>", true, false, true), "n", false)
+    M.uninstall(names, force)
+  end
+  map("n", "d", function()
+    uninstall_selected(false)
+  end, "Uninstall plugin(s) under cursor")
+  map("n", "dd", function()
+    uninstall_selected(false)
+  end, "Uninstall plugin(s) under cursor")
+  map("x", "d", function()
+    uninstall_selected(false)
+  end, "Uninstall selected plugins")
   map("n", "X", function()
     M.clean(false)
   end, "Clean unused plugins")
@@ -320,7 +334,7 @@ local function render_status(header, bar)
   marks[#marks + 1] = { 1, 0, #lines[2], err_count > 0 and "MintpackError" or "MintpackProgress" }
 
   lines[#lines + 1] = ""
-  lines[#lines + 1] = "Keys: I Install  U Update  X Clean  S Status  D Diff  R Retry  b Build  q Quit"
+  lines[#lines + 1] = "Keys: I Install  U Update  d Uninstall  X Clean  S Status  D Diff  R Retry  b Build  q Quit"
   marks[#marks + 1] = { #lines - 1, 0, #lines[#lines], "MintpackHint" }
 
   local cursor = api.nvim_win_get_cursor(win)
@@ -603,6 +617,100 @@ function M.clean(force)
     end
   end
   render_status(("Finished. %d plugin(s) deleted."):format(deleted))
+end
+
+--- Uninstall plugins (including active plugins) and remove them from this session.
+--- Plugins still declared in `init.lua` will be reinstalled on the next startup.
+---@param names string[] Plugin names to uninstall.
+---@param force? boolean Skip confirmation prompt.
+function M.uninstall(names, force)
+  ensure_open()
+  if busy then
+    return
+  end
+  if type(names) ~= "table" or #names == 0 then
+    utils.log(levels.WARN, "no plugin selected to uninstall")
+    return
+  end
+
+  view = "status"
+  packs = utils.get_packs { info = false }
+
+  local on_disk, active_list, declared_list = {}, {}, {}
+  for _, name in ipairs(names) do
+    local plug = packs[name]
+    if plug and vim.fn.isdirectory(plug.path) == 1 then
+      on_disk[#on_disk + 1] = name
+      if plug.active then
+        active_list[#active_list + 1] = name
+      end
+    end
+    if state.specs[name] then
+      declared_list[#declared_list + 1] = name
+    end
+  end
+
+  if #on_disk == 0 and #declared_list == 0 then
+    utils.log(levels.WARN, "selected plugin(s) are not installed")
+    return
+  end
+
+  results = {}
+  for _, name in ipairs(names) do
+    results[name] = { "~", "Pending uninstall" }
+  end
+  render_status(("Uninstall %d plugin(s)?"):format(#names))
+
+  if not force then
+    local msg = { ("Uninstall %d plugin(s)?"):format(#names) }
+    if #active_list > 0 then
+      msg[#msg + 1] = "Active (loaded): " .. table.concat(active_list, ", ")
+    end
+    if #declared_list > 0 then
+      msg[#msg + 1] = "Still in config (returns on restart): " .. table.concat(declared_list, ", ")
+    end
+    if vim.fn.confirm(table.concat(msg, "\n"), "&Yes\n&No", 2) ~= 1 then
+      results = {}
+      render_status "Aborted."
+      return
+    end
+  end
+
+  busy = true
+  if #on_disk > 0 then
+    local ok, err = pcall(vim.pack.del, on_disk, { force = true })
+    if not ok then
+      utils.log(levels.ERROR, tostring(err))
+    end
+  end
+  busy = false
+
+  local removed = {}
+  for _, name in ipairs(names) do
+    removed[name] = true
+    state.specs[name] = nil
+    state.configured[name] = nil
+    state.pending_builds[name] = nil
+    state.errors[name] = nil
+    errors[name] = nil
+    failed[name] = nil
+  end
+  state.order = vim.tbl_filter(function(name)
+    return not removed[name]
+  end, state.order)
+
+  packs = utils.get_packs { info = false }
+  local count = 0
+  for _, name in ipairs(names) do
+    if not packs[name] then
+      count = count + 1
+      results[name] = { "~", "Uninstalled" }
+    else
+      results[name] = { "x", "Failed to uninstall" }
+      errors[name] = "Failed to remove plugin directory"
+    end
+  end
+  render_status(("Finished. %d plugin(s) uninstalled."):format(count))
 end
 
 --- Show pending update commits and recent changes (`:PlugDiff` equivalent).

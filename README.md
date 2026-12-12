@@ -8,7 +8,7 @@ A lightweight Neovim plugin manager built on top of the built-in [`vim.pack`](ht
 
 - **Tiny and transparent** — thin wrapper around `vim.pack`, zero external dependencies.
 - **Neovim 0.13 `pkg.json` support** — automatically installs plugin dependencies declared in a plugin's `pkg.json` manifest (recursively, with semver range support) and checks `engines.nvim`.
-- **vim-plug style UI** — split-window `[Plugins]` dashboard with live progress bar, install/update/clean/status actions, pending-commit diff (`D`), and commit preview (`o`).
+- **vim-plug style UI** — split-window `[Plugins]` dashboard with live progress bar, install/update/uninstall/clean/status actions, pending-commit diff (`D`), and commit preview (`o`).
 - **Flexible spec lists** — pass single specs, lists of tables, or mixed lists of strings and tables to `add()` and `import()`. Plugins load in list order.
 - **Config hooks with priority** — run setup code after plugins are loaded, ordered by priority.
 - **No lazy-loading** — plugins are installed and loaded eagerly on startup. Simple, predictable, and easy to debug.
@@ -165,7 +165,7 @@ build = "make"
 
 ## UI (`[Plugins]` window)
 
-Inspired by vim-plug, `:PackUi`, `:PackStatus`, `:PackInstall`, `:PackUpdate`, `:PackClean`, and `:PackDiff` open (or reuse) a `[Plugins]` split window. Startup auto-install stays silent and never steals focus.
+Inspired by vim-plug, `:PackUi`, `:PackStatus`, `:PackInstall`, `:PackUpdate`, `:PackUninstall`, `:PackClean`, and `:PackDiff` open (or reuse) a `[Plugins]` split window. Startup auto-install stays silent and never steals focus.
 
 ```text
 Finished. 0 error(s).
@@ -189,7 +189,8 @@ x broken.nvim:
 | ----------- | ------------------------------------------------------------------------ |
 | `I`         | Install missing plugins and `pkg.json` dependencies.                     |
 | `U`         | Update plugin(s) under cursor (or visual selection) immediately.         |
-| `X`         | Clean unused plugins (asks for confirmation).                            |
+| `d` / `dd`  | Uninstall plugin(s) under cursor or visual selection, **including active plugins** (asks for confirmation). |
+| `X`         | Clean unused (inactive) plugins (asks for confirmation).                 |
 | `S`         | Fetch remotes and refresh status.                                        |
 | `D`         | Toggle diff view: pending update commits and last-update commits.        |
 | `o` / `<CR>`| In diff view, preview the commit diff in a split (`filetype=git`).       |
@@ -197,6 +198,8 @@ x broken.nvim:
 | `b` / `B`   | Run build hook for the plugin under cursor / all plugins.                |
 | `]]` / `[[` | Jump to next / previous plugin.                                          |
 | `q`         | Close the `[Plugins]` window (and commit preview window).                |
+
+Uninstalling uses `vim.pack.del(..., { force = true })`, so active (currently loaded) plugins can be removed from disk immediately. If a plugin is still declared in your `init.lua` or a `pkg.json` manifest, the confirmation prompt notes that it will be reinstalled on the next startup; for the current session it is removed from mintpack's spec list so `I` / `U` will not reinstall it right away.
 
 Highlight groups (`MintpackHeader`, `MintpackProgress`, `MintpackSection`, `MintpackBullet`, `MintpackName`, `MintpackOk`, `MintpackInstall`, `MintpackUpdate`, `MintpackDeleted`, `MintpackError`, `MintpackSha`, `MintpackHint`) link to built-in groups by default and can be overridden with `vim.api.nvim_set_hl()`.
 
@@ -207,7 +210,8 @@ Highlight groups (`MintpackHeader`, `MintpackProgress`, `MintpackSection`, `Mint
 | `:PackUi`                   | Open the `[Plugins]` window in status view.                         |
 | `:PackInstall`              | Install missing plugins and dependencies in the `[Plugins]` window. |
 | `:PackUpdate[!] [names...]` | Install or update plugins. Without `!`, uses Neovim 0.13's built-in `vim.pack.update()` confirmation buffer (`:write` to apply); with `!`, updates immediately in `[Plugins]`. |
-| `:PackClean[!]`             | Delete unused plugins in `[Plugins]` (`!` skips confirmation).      |
+| `:PackUninstall[!] {names...}` | Uninstall installed plugins, **including active ones**, in `[Plugins]` (`!` skips confirmation). |
+| `:PackClean[!]`             | Delete unused (inactive) plugins in `[Plugins]` (`!` skips confirmation). |
 | `:PackStatus[!]`            | Open `[Plugins]` and check status (`!` forces remote fetch).        |
 | `:PackDiff`                 | Show pending update commits and recent changes (`PlugDiff` style).  |
 | `:PackBuild [names...]`     | Run build hooks for the named plugins, or all with build hooks.     |

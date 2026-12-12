@@ -36,6 +36,19 @@ end, {
   bang = true,
 })
 
+vim.api.nvim_create_user_command("PackUninstall", function(opts)
+  if #opts.fargs == 0 then
+    utils.log(vim.log.levels.WARN, "usage: :PackUninstall[!] {name} [names...]")
+    return
+  end
+  ui.uninstall(opts.fargs, opts.bang)
+end, {
+  desc = "Uninstall plugins including active ones (! to skip confirmation)",
+  nargs = "+",
+  bang = true,
+  complete = utils.plugins_complete,
+})
+
 vim.api.nvim_create_user_command("PackUpdate", function(opts)
   ui.update(opts.fargs, opts.bang)
 end, {

@@ -218,8 +218,9 @@ For plugins without `pkg.json`, list their dependencies earlier in
 10. USER INTERFACE                                               *mintpack-ui*
 
 Inspired by vim-plug, |:PackUi|, |:PackStatus|, |:PackInstall|,
-|:PackUpdate|, |:PackClean|, and |:PackDiff| open (or reuse) a `[Plugins]`
-split window. Startup auto-install stays silent and never steals focus.
+|:PackUpdate|, |:PackUninstall|, |:PackClean|, and |:PackDiff| open (or
+reuse) a `[Plugins]` split window. Startup auto-install stays silent and
+never steals focus.
 
 Layout:
 >
@@ -242,7 +243,9 @@ Layout:
 Buffer-local mappings:
   `I`           Install missing plugins and `pkg.json` dependencies.
   `U`           Update plugin(s) under cursor (or visual selection).
-  `X`           Clean unused plugins (asks for confirmation).
+  `d`, `dd`     Uninstall plugin(s) under cursor or visual selection,
+                including active plugins (asks for confirmation).
+  `X`           Clean unused (inactive) plugins (asks for confirmation).
   `S`           Fetch remotes and refresh status.
   `D`           Show pending update commits and last-update commits.
   `o`, `<CR>`   In diff view, preview commit diff in a split (`git` ft).
@@ -250,6 +253,12 @@ Buffer-local mappings:
   `b`, `B`      Run build hook for plugin under cursor / all plugins.
   `]]`, `[[`    Jump to next / previous plugin.
   `q`           Close `[Plugins]` (and commit preview window).
+
+Uninstalling uses |vim.pack.del()| with `{ force = true }`, so active
+(loaded) plugins are removed from disk immediately. If a plugin is still
+declared in `init.lua` or a `pkg.json` manifest, the confirmation prompt
+notes that it returns on next startup; for the current session it is removed
+from mintpack's spec list so `I` / `U` do not reinstall it right away.
 
 ==============================================================================
 11. HIGHLIGHTS                                               *mintpack-highlights*
@@ -286,10 +295,16 @@ customized with |nvim_set_hl()|:
   Run build hooks for the named plugins, or all plugins with build hooks if
   no names are given.
 
+                                                               *:PackUninstall*
+:PackUninstall[!] {names...}
+  Uninstall installed plugins, including active (loaded) ones, via
+  |vim.pack.del()| with `{ force = true }`. Asks for confirmation unless
+  `!` is given.
+
                                                                    *:PackClean*
 :PackClean[!]
-  Delete unused plugins in the `[Plugins]` window. Asks for confirmation
-  unless `!` is given.
+  Delete unused (inactive) plugins in the `[Plugins]` window. Asks for
+  confirmation unless `!` is given.
 
                                                                   *:PackUpdate*
 :PackUpdate[!] [names...]
